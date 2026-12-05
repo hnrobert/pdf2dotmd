@@ -7,7 +7,12 @@ from dataclasses import dataclass, field
 
 @dataclass
 class TextBlock:
-    """A coherent unit of text extracted from a PDF page with spatial metadata."""
+    """A coherent unit of text extracted from a PDF page with spatial metadata.
+
+    Coordinates are PDF user space, as pdfplumber reports characters: ``x0`` /
+    ``x1`` are the left and right edges, ``y0`` the bottom and ``y1`` the top,
+    with y growing upwards — so the top of the page is the largest y.
+    """
 
     text: str = ""
     x0: float = 0.0

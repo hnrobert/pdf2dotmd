@@ -8,6 +8,7 @@ is the sole core dependency.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 
 try:
     import pdfplumber  # type: ignore[import-not-found]
@@ -85,26 +86,43 @@ class PdfPlumberBackend:
                 )
 
             # Two-phase rendering: analyze every selected page once (caching
-            # the blocks), build a document-wide heading-size map so a given
-            # font size maps to the same heading level on every page (and only
-            # one H1 is emitted), then render each page from its cached blocks.
-            cached: list[tuple] = []  # (page, page_number, blocks)
+            # the blocks and tables), build document-wide context — a
+            # heading-size map, so a given font size maps to the same heading
+            # level on every page, and the pictures that turn out to be page
+            # furniture — then render each page from its cached results.
+            cached: list[tuple] = []  # (page, page_number, blocks, tables)
             all_blocks: list = []
+            char_sizes: Counter = Counter()  # characters per font size
             for idx in page_indices:
                 page = pdf.pages[idx]
                 page_number = idx + 1
-                blocks = layout_analyzer.analyze(page, page_number)
-                cached.append((page, page_number, blocks))
+                char_sizes.update(round(c["size"], 1) for c in page.chars)
+                tables = table_processor.extract_tables(page)
+                cells = [
+                    box for _, _, cell_boxes in tables for box in cell_boxes
+                ]
+                blocks = layout_analyzer.analyze(
+                    page, page_number, exclude_bboxes=cells
+                )
+                cached.append((page, page_number, blocks, tables))
                 all_blocks.extend(blocks)
 
+            body_size = LayoutAnalyzer.body_size(char_sizes)
             page_processor.set_heading_context(
-                LayoutAnalyzer.compute_heading_size_map(all_blocks)
+                LayoutAnalyzer.compute_heading_size_map(
+                    all_blocks, body_size=body_size
+                )
             )
 
-            for page, page_number, blocks in cached:
+            if image_extractor is not None:
+                image_extractor.furniture = ImageExtractor.furniture(
+                    page for page, _, _, _ in cached
+                )
+
+            for page, page_number, blocks, tables in cached:
                 logger.debug("Rendering page %d/%d", page_number, total_pages)
                 page_lines = page_processor.process_page(
-                    page, page_number, blocks=blocks
+                    page, page_number, blocks=blocks, tables=tables
                 )
                 output_lines.extend(page_lines)
 

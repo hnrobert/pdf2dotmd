@@ -29,6 +29,8 @@ dependencies = ["pdfplumber>=0.11.0"]
 # ML backend: OCR + complex tables + layout (TableFormer/DocLayNet).
 # docling v2 requires Python >=3.10; the core package stays >=3.8.
 docling = ["docling>=2.20.0"]
+# Test-suite: builds its own PDFs on the fly, needs nothing but pytest.
+test = ["pytest"]
 
 [project.entry-points."pdf2dotmd.backends"]
 pdfplumber = "pdf2dotmd.backends.pdfplumber_backend:PdfPlumberBackend"

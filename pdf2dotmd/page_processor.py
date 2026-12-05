@@ -9,7 +9,7 @@ from .image_extractor import ImageExtractor
 from .layout_analyzer import LayoutAnalyzer
 from .table_processor import TableProcessor
 from .text_block import TextBlock
-from .utils import escape_markdown
+from .utils import escape_markdown, is_scattered_letters
 
 logger = logging.getLogger(__name__)
 
@@ -66,43 +66,43 @@ class PageProcessor:
         page,
         page_number: int,
         blocks: Optional[list[TextBlock]] = None,
+        tables: Optional[list] = None,
     ) -> list[str]:
         """Process a pdfplumber page and return Markdown lines.
 
-        If ``blocks`` is supplied (pre-analyzed by the caller), that analysis
-        is reused instead of re-running layout analysis — needed so the
-        document-wide heading map keys match the blocks being rendered.
+        ``blocks`` and ``tables`` may be supplied pre-computed by the caller
+        (``LayoutAnalyzer.analyze`` / ``TableProcessor.extract_tables`` output)
+        so nothing is analysed twice; whatever is missing is computed here.
         """
-        # Analyze layout to get ordered text blocks (unless caller passed them)
+        if tables is None:
+            tables = self.table_processor.extract_tables(page)
+
+        # Analyze layout to get ordered text blocks (unless caller passed
+        # them). Text inside the tables is masked out first, so it is emitted
+        # once — as table cells — instead of leaking into the prose as well.
         if blocks is None:
-            blocks = self.layout_analyzer.analyze(page, page_number)
+            cells = [box for _, _, cell_boxes in tables for box in cell_boxes]
+            blocks = self.layout_analyzer.analyze(
+                page, page_number, exclude_bboxes=cells
+            )
 
-        # Extract tables and their bounding boxes
-        tables_with_bbox = self.table_processor.extract_tables(page)
-        table_bboxes = [bbox for _, bbox in tables_with_bbox]
-        table_lines_by_y: dict[float, list[str]] = {}
+        # Every element carries the y of its top edge so they can be merged
+        # into one reading order. Blocks, table boxes and image boxes all use
+        # PDF user space here (y growing upwards), where "higher on the page"
+        # is a larger y.
+        # (top edge, kind, lines)
+        elements: list[tuple[float, int, list[str]]] = []
 
-        for table_data, bbox in tables_with_bbox:
+        for table_data, bbox, _ in tables:
             formatted = self.table_processor.format_table(table_data)
             if formatted:
-                # Key by y-center of table for interleaving with text
-                y_center = (bbox[1] + bbox[3]) / 2
-                table_lines_by_y[y_center] = formatted
+                elements.append((bbox[3], 1, [*formatted, ""]))
 
         # Extract images (if not ignored)
-        images_with_bbox: list[tuple[str, tuple[float, float, float, float]]] = []
         if not self.ignore_images and self.image_extractor:
-            images_with_bbox = self.image_extractor.extract_images(page, page_number)
-
-        if not blocks and not tables_with_bbox and not images_with_bbox:
-            return ["<!-- empty page -->"]
-
-        # Filter out blocks that overlap with tables
-        text_blocks = [
-            b for b in blocks
-            if not b.is_header and not b.is_footer
-            and not any(b.overlaps_bbox(tb, threshold=0.6) for tb in table_bboxes)
-        ]
+            images = self.image_extractor.extract_images(page, page_number)
+            for img_path, bbox in images:
+                elements.append((bbox[3], 2, [f"![image]({img_path})", ""]))
 
         # Infer heading levels: prefer the document-wide size map (consistent
         # across pages, single H1) when the backend installed one; otherwise
@@ -112,35 +112,23 @@ class PageProcessor:
         else:
             heading_levels = LayoutAnalyzer.infer_heading_levels(blocks)
 
-        # Build output by interleaving text blocks, tables, and images
-        lines: list[str] = []
-
-        # Collect all elements with their y-positions for proper interleaving
-        elements: list[tuple[float, str, list[str]]] = []  # (y1, type, content_lines)
-
         for idx, block in enumerate(blocks):
             if block.is_header or block.is_footer:
                 continue
-            if any(block.overlaps_bbox(tb, threshold=0.6) for tb in table_bboxes):
-                continue
-
             block_lines = self._block_to_markdown(block, idx, heading_levels)
             if block_lines:
-                elements.append((block.y1, "text", block_lines))
+                elements.append((block.y1, 0, block_lines))
 
-        for y_center, tbl_lines in table_lines_by_y.items():
-            elements.append((y_center, "table", tbl_lines))
+        if not elements:
+            return ["<!-- empty page -->"]
 
-        for img_path, bbox in images_with_bbox:
-            elements.append((bbox[3], "image", [f"![]({img_path})", ""]))
-
-        # Sort by y-position (top to bottom = descending y1 in PDF coords)
         elements.sort(key=lambda e: -e[0])
 
+        lines: list[str] = []
         for _, _, content_lines in elements:
             lines.extend(content_lines)
 
-        return lines if lines else ["<!-- empty page -->"]
+        return lines
 
     def _block_to_markdown(
         self,
@@ -155,6 +143,8 @@ class PageProcessor:
 
         # Check if this is a heading
         level = heading_levels.get(block_idx, 0)
+        if level > 0 and is_scattered_letters(text):
+            level = 0  # watermark remnants in a large font, not a heading
         if level > 0:
             prefix = "#" * level
             return [f"{prefix} {escape_markdown(text)}", ""]

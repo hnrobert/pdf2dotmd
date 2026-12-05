@@ -40,6 +40,42 @@ _BARE_LINK_RE = re.compile(
 _LIST_ITEM_RE = re.compile(r"^\s*([-*+]|\d+\.)\s+\S")
 
 
+def pdf_page_height(page) -> float:
+    """Page height pdfplumber uses to convert between its two y conventions."""
+    return getattr(page, "root_page", page).height
+
+
+def bbox_to_pdf_coords(
+    bbox: tuple[float, float, float, float], page_height: float
+) -> tuple[float, float, float, float]:
+    """Convert a pdfplumber ``(x0, top, x1, bottom)`` box to PDF user space.
+
+    pdfplumber measures ``top``/``bottom`` (tables, images) from the top of
+    the page, while the characters it extracts keep PDF user space — ``y0``
+    below ``y1``, y growing upwards — which is also what
+    :class:`~pdf2dotmd.text_block.TextBlock` stores. Sorting or intersecting
+    the two without converting first pairs up unrelated parts of the page.
+    """
+    x0, top, x1, bottom = bbox
+    return (x0, page_height - bottom, x1, page_height - top)
+
+
+def is_scattered_letters(text: str) -> bool:
+    """Whether ``text`` is a spray of letter fragments rather than words.
+
+    What a diagonal watermark leaves on the text lines it crosses: single
+    letters and two-letter pieces ("ic aD am tr ic yn Xs", "i aD", "st X").
+    Such a block is noise, and must not pass for a heading just because its
+    font is larger.
+    """
+    tokens = re.findall(r"[A-Za-z]+", text)
+    if len(tokens) < 2:
+        return False
+    lone = sum(1 for token in tokens if len(token) == 1)
+    fragments = all(len(token) <= 2 for token in tokens)
+    return lone * 2 > len(tokens) or fragments
+
+
 def _classify_block(line: str) -> str:
     """Coarse block classification for blank-line insertion."""
     stripped = line.strip()
@@ -137,10 +173,11 @@ def sanitize_markdown(text: str) -> str:
     * MD058 blanks around tables     — separate from neighbouring blocks
     * MD060 table column style       — empty cells render as one space, not two
 
-    Style-only rules (line length MD013, ordered-list prefix style MD029,
-    first-line-h1 MD041, emphasis-as-heading MD036) are intentionally *not*
-    enforced here: they conflict with faithfully *generated* content and are
-    disabled via the project ``.markdownlint.json`` instead.
+    Style-only rules (line length MD013, trailing punctuation in headings
+    MD026, ordered-list prefix style MD029, first-line-h1 MD041,
+    emphasis-as-heading MD036) are intentionally *not* enforced here: they
+    conflict with faithfully *generated* content and are disabled via the
+    project ``.markdownlint.json`` instead.
     """
     lines = text.split("\n")
     # MD056: make every table rectangular before any other normalization.
