@@ -7,6 +7,7 @@ metrics) and their image XObjects.
 """
 
 import zlib
+from typing import Optional
 
 PAGE_SIZE = (612, 792)  # US letter, points
 
@@ -20,7 +21,8 @@ class SharedImage:
 
     def __init__(self, **spec):
         self.spec = spec
-        self.number = None  # object number, assigned when first written
+        # Object number, assigned when first written
+        self.number: Optional[int] = None
 
 
 def build_pdf(path, pages):
@@ -123,7 +125,7 @@ def _image_object(objects, spec):
     return image(objects, **spec)
 
 
-def text(x, y, string, font="/F1", size=12):
+def text(x, y, string, font="/F1", size: float = 12):
     """Content-stream snippet drawing ``string``, baseline at (x, y)."""
     return (
         f"BT {font} {size} Tf 1 0 0 1 {x} {y} Tm ({_literal(string)}) Tj ET\n"

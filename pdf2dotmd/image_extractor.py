@@ -24,9 +24,13 @@ import math
 import os
 from collections import Counter
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    # The class, for annotations only: at runtime ``Image`` is the module.
+    from PIL.Image import Image as PILImage  # type: ignore[import-not-found]
 
 try:
     from pdfminer.pdftypes import resolve1  # type: ignore[import-not-found]
@@ -35,6 +39,9 @@ except ImportError:  # pragma: no cover
     resolve1 = None  # type: ignore[assignment]
     Image = None  # type: ignore[assignment]
     ImageFilter = None  # type: ignore[assignment]
+
+# Said wherever an image is to be extracted without Pillow
+_PILLOW_REQUIRED = "Pillow is required to extract images"
 
 # Largest embedded raster (in pixels) that is decoded. A PDF may declare any
 # Width / Height, and Pillow allocates the full pixel buffer before it looks at
@@ -88,8 +95,8 @@ class ImageExtractor:
     def __init__(self, assets_dir: str):
         self.assets_dir = assets_dir
         # Identities (see :func:`image_identity`) of the pictures that are not
-        # content. The backend fills this in from :meth:`furniture` over the
-        # whole document, before any page is rendered.
+        # content. The backend fills this in from :meth:`find_furniture` over
+        # the whole document, before any page is rendered.
         self.furniture: set = set()
         self._image_count = 0
         # The page rasterized last, as (page, dpi, raster)
@@ -132,7 +139,7 @@ class ImageExtractor:
         return results
 
     @staticmethod
-    def furniture(pages) -> set:
+    def find_furniture(pages) -> set:
         """Identities of the pictures on ``pages`` that are not content.
 
         A picture drawn on DECORATION_PAGES or more pages is a logo, a
@@ -174,8 +181,7 @@ class ImageExtractor:
         """
         if Image is None:
             logger.warning(
-                "Pillow is required to extract images; skipping page %d",
-                page_number,
+                "%s; skipping page %d", _PILLOW_REQUIRED, page_number
             )
             return ""
 
@@ -237,6 +243,8 @@ class ImageExtractor:
 
     def _matches_page(self, page, img_info: dict, candidate) -> bool:
         """Whether ``candidate`` shows what the page shows in its box."""
+        if ImageFilter is None:
+            raise RuntimeError(_PILLOW_REQUIRED)
         region = self._render(page, img_info, thumbnail=True)
         size = (VERIFY_SIZE, max(
             1, round(VERIFY_SIZE * region.height / region.width)))
@@ -252,6 +260,8 @@ class ImageExtractor:
         At the page raster's resolution for a ``thumbnail``; otherwise at the
         image's own resolution, so that an unscaled image comes out 1:1.
         """
+        if Image is None:
+            raise RuntimeError(_PILLOW_REQUIRED)
         page_dpi, raster = self._page_raster(page)
         left = max(img_info["x0"], page.bbox[0]) - page.bbox[0]
         top = max(img_info["top"], page.bbox[1]) - page.bbox[1]
@@ -280,7 +290,9 @@ class ImageExtractor:
                   max(1, round(height * dpi / 72)))
         region = raster.crop(box)
         if region.size != target:
-            region = region.resize(target, Image.LANCZOS, reducing_gap=2.0)
+            region = region.resize(
+                target, Image.Resampling.LANCZOS, reducing_gap=2.0
+            )
         return region
 
     def _page_raster(self, page) -> tuple:
@@ -291,6 +303,8 @@ class ImageExtractor:
         image — at whatever resolution that image's pixel count implies, which
         for a small icon means thousands of dpi.
         """
+        if Image is None:
+            raise RuntimeError(_PILLOW_REQUIRED)
         cached = self._raster_cache
         if cached is None or cached[0] is not page:
             area = page.width * page.height
@@ -320,7 +334,7 @@ def image_identity(img_info: dict) -> tuple:
 
 def decode_embedded_image(
     img_info: dict,
-) -> Optional[tuple[bytes, str, Image]]:
+) -> Optional[tuple[bytes, str, PILImage]]:
     """The image's original pixels as ``(file_bytes, extension, image)``.
 
     None when the encoding is not handled here. Only encodings that can be
@@ -330,7 +344,7 @@ def decode_embedded_image(
     arrays, colour keys, JPX, fax — is left to the page raster.
     """
     stream = img_info.get("stream")
-    if stream is None or resolve1 is None:
+    if stream is None or resolve1 is None or Image is None:
         return None
     attrs = stream.attrs
     filters = attrs.get("Filter") or []
@@ -373,7 +387,7 @@ def decode_embedded_image(
         if mask is None:
             return None
         if mask.size != image.size:
-            mask = mask.resize(image.size, Image.BILINEAR)
+            mask = mask.resize(image.size, Image.Resampling.BILINEAR)
         image = image.convert("RGBA" if mode in ("RGB", "P") else "LA")
         image.putalpha(mask)
     if image.mode == "CMYK":
@@ -410,6 +424,8 @@ def _is_space(colorspace, family: str) -> bool:
 
 def _color_components(colorspace) -> Optional[int]:
     """Component count of a resolved ``/ColorSpace``; None when unusual."""
+    if resolve1 is None:
+        return None
     if isinstance(colorspace, list):
         if _is_space(colorspace, "ICCBased") and len(colorspace) > 1:
             profile = resolve1(colorspace[1])
@@ -427,9 +443,11 @@ def _indexed_palette(colorspace: list) -> Optional[bytes]:
 
     The result is the 768-byte (256 x RGB) table Pillow's ``P`` mode expects.
     """
+    if resolve1 is None:
+        return None
     base = _color_components(resolve1(colorspace[1]))
     lookup = resolve1(colorspace[3]) if len(colorspace) > 3 else None
-    if hasattr(lookup, "get_data"):
+    if lookup is not None and hasattr(lookup, "get_data"):
         lookup = lookup.get_data()
     if (
         base not in (1, 3)
@@ -444,7 +462,7 @@ def _indexed_palette(colorspace: list) -> Optional[bytes]:
 
 def _from_stream(
     stream, mode: str, palette: Optional[bytes] = None
-) -> Optional[Image]:
+) -> Optional[PILImage]:
     """Rebuild an image stream as a Pillow image in ``mode``.
 
     None if the stream does not fit what this function can build. Handles
@@ -452,6 +470,8 @@ def _from_stream(
     checked against the limits and the actual data length *before* anything is
     allocated.
     """
+    if resolve1 is None or Image is None:
+        return None
     attrs = stream.attrs
     width = resolve1(attrs.get("Width"))
     height = resolve1(attrs.get("Height"))
@@ -473,6 +493,8 @@ def _from_stream(
 
 def _pixel_count(stream) -> int:
     """Declared pixel count of an image stream (0 if unknown)."""
+    if resolve1 is None:
+        return 0
     width = resolve1(stream.attrs.get("Width"))
     height = resolve1(stream.attrs.get("Height"))
     return width * height if width and height else 0
@@ -485,11 +507,15 @@ def _thumbnail(image, size: tuple):
     padding would add a wide band of identical pixels whose variance dwarfs
     the picture's own — and a mirrored picture would still "match".
     """
+    if Image is None:
+        raise RuntimeError(_PILLOW_REQUIRED)
     if image.mode != "RGBA":
         image = image.convert("RGBA")
     canvas = Image.new("RGBA", image.size, (255, 255, 255, 255))
     canvas.alpha_composite(image)
-    return canvas.convert("RGB").resize(size, Image.LANCZOS, reducing_gap=2.0)
+    return canvas.convert("RGB").resize(
+        size, Image.Resampling.LANCZOS, reducing_gap=2.0
+    )
 
 
 def _correlation(a, b) -> float:

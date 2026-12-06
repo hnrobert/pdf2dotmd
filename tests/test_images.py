@@ -97,6 +97,7 @@ def test_upside_down_placement_is_rendered_not_copied(convert):
     with Image.open(folder / _asset(markdown)) as image:
         top = image.getpixel((image.width // 2, 1))
         bottom = image.getpixel((image.width // 2, image.height - 2))
+    assert isinstance(top, int) and isinstance(bottom, int)  # grayscale
     assert top < 64 < bottom
 
 
@@ -159,7 +160,7 @@ def test_picture_on_every_page_is_furniture(convert):
     for number in (1, 2, 3):
         content = text(72, 700, f"Page {number} text.")
         content += place_image("/Logo", 500, 720, 60, 30)
-        images = {"/Logo": logo}
+        images: dict = {"/Logo": logo}
         if number == 2:
             images["/Chart"] = {"width": 8, "height": 4, "pixels": RED_GREEN}
             content += place_image("/Chart", 100, 400, 200, 100)

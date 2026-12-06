@@ -115,7 +115,7 @@ class PdfPlumberBackend:
             )
 
             if image_extractor is not None:
-                image_extractor.furniture = ImageExtractor.furniture(
+                image_extractor.furniture = ImageExtractor.find_furniture(
                     page for page, _, _, _ in cached
                 )
 

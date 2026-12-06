@@ -162,13 +162,15 @@ def _extract_pil_image(pic, document) -> Optional[Image]:
         try:
             image = getter(document)
             if image is not None:
-                return cast(Optional[Image], image)
+                return cast("Optional[Image]", image)
         except Exception as exc:  # pylint: disable=broad-except
             logger.debug("pic.get_image() failed: %s", exc)
     # Older/alternate: pic.image.pil_image. ``getattr`` with a ``None`` default
     # infers as ``object``; at runtime this is a PIL Image, so cast accordingly.
+    # The casts are quoted: ``Image`` is only imported under TYPE_CHECKING, so
+    # an unquoted ``Optional[Image]`` would be evaluated — and raise NameError.
     image_attr = getattr(pic, "image", None)
-    return cast(Optional[Image], getattr(image_attr, "pil_image", None))
+    return cast("Optional[Image]", getattr(image_attr, "pil_image", None))
 
 
 def _save_pictures(pictures: list, assets_dir: str) -> List[str]:
